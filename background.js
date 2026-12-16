@@ -23,14 +23,18 @@ function isAvailableNewTab(tab) {
   // A grouped blank tab belongs to its group; leave it there.
   if (typeof tab.groupId === "number" && tab.groupId !== -1) return false;
   const url = tab.url || "";
-  return /^about:(?:blank|newtab)(?:[?#]|$)/.test(url) ||
+  return /^about:(?:blank|newtab|home)(?:[?#]|$)/.test(url) ||
     url === configuredNewTabURL;
 }
 
 function isExplicitNewTab(tab) {
   const url = (tab && tab.url) || "";
-  return /^about:newtab(?:[?#]|$)/.test(url) ||
+  return /^about:(?:newtab|home)(?:[?#]|$)/.test(url) ||
     (configuredNewTabURL !== "about:blank" && url === configuredNewTabURL);
+}
+
+function isAdoptableNewTab(tab) {
+  return isAvailableNewTab(tab) && (tab.status !== "loading" || isExplicitNewTab(tab));
 }
 
 async function reconcile(windowId, state, sawMove) {
@@ -49,15 +53,40 @@ async function reconcile(windowId, state, sawMove) {
     .sort((a, b) => a.index - b.index);
   if (tabs.length === 0 || state.closed) return;
 
+  if (state.suppressed) {
+    // The user explicitly closed the reserved New Tab. Stay inactive in this
+    // window until the user opens a new New Tab (e.g. Ctrl+T or "+").
+    let resumedTab = null;
+    for (const tab of tabs) {
+      if (!state.resumeCandidateIds.has(tab.id)) continue;
+      if (isAdoptableNewTab(tab)) {
+        resumedTab = tab;
+        break;
+      }
+      if (!isAvailableNewTab(tab)) {
+        state.resumeCandidateIds.delete(tab.id);
+      }
+    }
+    if (!resumedTab) return;
+    state.suppressed = false;
+    state.resumeCandidateIds.clear();
+    state.reservedId = resumedTab.id;
+    state.allowTabsAfterReserved = false;
+  }
+
   let createdReserved = false;
   let reserved = tabs.find(tab => tab.id === state.reservedId);
   if (!isAvailableNewTab(reserved)) {
-    // Prefer an existing, fully loaded New Tab. Avoid adopting the temporary
-    // about:blank that can appear while a real webpage is being created, but
-    // allow adopting an explicit about:newtab (e.g. when opening a new window).
-    reserved = [...tabs].reverse().find(tab =>
-      isAvailableNewTab(tab) && (tab.status !== "loading" || isExplicitNewTab(tab)));
+    // Prefer an existing, fully loaded New Tab (or an explicit about:newtab /
+    // about:home). Avoid adopting a temporary loading about:blank that can
+    // appear while a real webpage or a new window (Ctrl+N) is still loading.
+    reserved = [...tabs].reverse().find(isAdoptableNewTab);
     if (!reserved) {
+      // Wait if a blank tab is still initializing (e.g. Ctrl+N starting at
+      // about:blank before transitioning to about:home / about:newtab).
+      if (tabs.some(tab => isAvailableNewTab(tab) && tab.status === "loading")) {
+        return;
+      }
       if (state.closed) return;
       const now = Date.now();
       state.recentCreations = state.recentCreations.filter(time => now - time < 2000);
@@ -79,12 +108,12 @@ async function reconcile(windowId, state, sawMove) {
     state.allowTabsAfterReserved = false;
   }
 
-  if (state.closed) return;
+  if (state.closed || state.suppressed) return;
   // Move just the reserved blank tab. The relative order of all page tabs
   // stays intact, including batches of links and restored tabs.
   const currentTabs = await browser.tabs.query({ windowId });
   const current = currentTabs.find(tab => tab.id === state.reservedId);
-  if (!current || !isAvailableNewTab(current) || state.closed) return;
+  if (!current || !isAvailableNewTab(current) || state.closed || state.suppressed) return;
 
   if (current.index === currentTabs.length - 1) {
     state.allowTabsAfterReserved = false;
@@ -104,18 +133,24 @@ async function reconcile(windowId, state, sawMove) {
   }
 }
 
-function requestReconcile(windowId, { fromMove = false } = {}) {
-  if (!Number.isInteger(windowId) || windowId < 0 ||
-      closingWindows.has(windowId)) return;
+function getOrCreateState(windowId) {
   let state = windowStates.get(windowId);
   if (!state) {
     state = {
       reservedId: null, dirty: false, running: false, closed: false,
       sawMove: false, allowTabsAfterReserved: false,
+      suppressed: false, resumeCandidateIds: new Set(),
       recentCreations: []
     };
     windowStates.set(windowId, state);
   }
+  return state;
+}
+
+function requestReconcile(windowId, { fromMove = false } = {}) {
+  if (!Number.isInteger(windowId) || windowId < 0 ||
+      closingWindows.has(windowId)) return;
+  const state = getOrCreateState(windowId);
   state.dirty = true;
   if (fromMove) state.sawMove = true;
   if (state.running) return;
@@ -161,7 +196,13 @@ async function requestAllWindows() {
   }
 }
 
-browser.tabs.onCreated.addListener(tab => requestReconcile(tab.windowId));
+browser.tabs.onCreated.addListener(tab => {
+  const state = windowStates.get(tab.windowId);
+  if (state && state.suppressed) {
+    state.resumeCandidateIds.add(tab.id);
+  }
+  requestReconcile(tab.windowId);
+});
 browser.tabs.onUpdated.addListener((_id, change, tab) => {
   if (["url", "status", "pinned", "hidden", "groupId"].some(key => key in change)) {
     requestReconcile(tab.windowId);
@@ -169,9 +210,24 @@ browser.tabs.onUpdated.addListener((_id, change, tab) => {
 });
 browser.tabs.onMoved.addListener((_id, info) =>
   requestReconcile(info.windowId, { fromMove: true }));
-browser.tabs.onRemoved.addListener((_id, info) => {
-  if (info.isWindowClosing) forgetWindow(info.windowId);
-  else requestReconcile(info.windowId);
+browser.tabs.onRemoved.addListener((tabId, info) => {
+  if (info.isWindowClosing) {
+    forgetWindow(info.windowId);
+    return;
+  }
+  const state = windowStates.get(info.windowId);
+  if (state) {
+    state.resumeCandidateIds.delete(tabId);
+    if (tabId === state.reservedId) {
+      // Respect the user closing the reserved New Tab instead of recreating it.
+      state.suppressed = true;
+      state.reservedId = null;
+      state.allowTabsAfterReserved = false;
+      state.resumeCandidateIds.clear();
+      return;
+    }
+  }
+  requestReconcile(info.windowId);
 });
 browser.tabs.onDetached.addListener((_id, info) => requestReconcile(info.oldWindowId));
 browser.tabs.onAttached.addListener((_id, info) => requestReconcile(info.newWindowId));
