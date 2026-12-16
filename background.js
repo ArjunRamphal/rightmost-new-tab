@@ -4,6 +4,7 @@
 const windowStates = new Map();
 const closingWindows = new Set();
 let configuredNewTabURL = "about:newtab";
+let configuredHomeURL = "";
 
 function acceptNewTabSetting(setting) {
   if (typeof setting.value === "string" && setting.value) {
@@ -11,12 +12,28 @@ function acceptNewTabSetting(setting) {
   }
 }
 
-// Read the configured page so custom new-tab extensions can also be recognized.
-const settingReady = browser.browserSettings.newTabPageOverride.get({})
-  .then(acceptNewTabSetting)
-  .catch(() => {
-    console.warn("Rightmost New Tab: could not read the configured New Tab page.");
-  });
+function acceptHomeSetting(setting) {
+  if (typeof setting.value === "string" && setting.value) {
+    const first = setting.value.split("|")[0].trim();
+    if (/^(?:about:|moz-extension:)/.test(first)) {
+      configuredHomeURL = first;
+    } else {
+      configuredHomeURL = "";
+    }
+  }
+}
+
+// Read the configured pages so custom new-tab/home extensions can be recognized.
+const settingReady = Promise.all([
+  browser.browserSettings.newTabPageOverride.get({})
+    .then(acceptNewTabSetting)
+    .catch(() => {
+      console.warn("Rightmost New Tab: could not read the configured New Tab page.");
+    }),
+  browser.browserSettings.homepageOverride.get({})
+    .then(acceptHomeSetting)
+    .catch(() => {})
+]);
 
 function isAvailableNewTab(tab) {
   if (!tab || tab.pinned || tab.hidden) return false;
@@ -24,17 +41,29 @@ function isAvailableNewTab(tab) {
   if (typeof tab.groupId === "number" && tab.groupId !== -1) return false;
   const url = tab.url || "";
   return /^about:(?:blank|newtab|home)(?:[?#]|$)/.test(url) ||
-    url === configuredNewTabURL;
+    /^chrome:\/\/browser\/content\/blanktab\.html(?:[?#]|$)/.test(url) ||
+    url === configuredNewTabURL ||
+    (configuredHomeURL !== "" && url === configuredHomeURL);
 }
 
 function isExplicitNewTab(tab) {
   const url = (tab && tab.url) || "";
   return /^about:(?:newtab|home)(?:[?#]|$)/.test(url) ||
-    (configuredNewTabURL !== "about:blank" && url === configuredNewTabURL);
+    /^chrome:\/\/browser\/content\/blanktab\.html(?:[?#]|$)/.test(url) ||
+    (configuredNewTabURL !== "about:blank" && url === configuredNewTabURL) ||
+    (configuredHomeURL !== "" && configuredHomeURL !== "about:blank" && url === configuredHomeURL);
 }
 
 function isAdoptableNewTab(tab) {
   return isAvailableNewTab(tab) && (tab.status !== "loading" || isExplicitNewTab(tab));
+}
+
+function isInitializingTab(tab) {
+  if (!tab || tab.pinned || tab.hidden) return false;
+  if (typeof tab.groupId === "number" && tab.groupId !== -1) return false;
+  const url = tab.url || "";
+  if (url === "") return true;
+  return isAvailableNewTab(tab) && tab.status === "loading";
 }
 
 async function reconcile(windowId, state, sawMove) {
@@ -82,9 +111,9 @@ async function reconcile(windowId, state, sawMove) {
     // appear while a real webpage or a new window (Ctrl+N) is still loading.
     reserved = [...tabs].reverse().find(isAdoptableNewTab);
     if (!reserved) {
-      // Wait if a blank tab is still initializing (e.g. Ctrl+N starting at
-      // about:blank before transitioning to about:home / about:newtab).
-      if (tabs.some(tab => isAvailableNewTab(tab) && tab.status === "loading")) {
+      // Wait if a tab is still initializing (e.g. Ctrl+N starting with an empty
+      // URL or loading about:blank before transitioning to about:home / about:newtab).
+      if (tabs.some(isInitializingTab)) {
         return;
       }
       if (state.closed) return;
@@ -237,5 +266,12 @@ browser.browserSettings.newTabPageOverride.onChange.addListener(setting => {
   acceptNewTabSetting(setting);
   void requestAllWindows();
 });
+if (browser.browserSettings.homepageOverride &&
+    browser.browserSettings.homepageOverride.onChange) {
+  browser.browserSettings.homepageOverride.onChange.addListener(setting => {
+    acceptHomeSetting(setting);
+    void requestAllWindows();
+  });
+}
 
 void settingReady.then(requestAllWindows);
