@@ -1,0 +1,20 @@
+{
+  "manifest_version": 2,
+  "name": "Rightmost New Tab",
+  "version": "1.0.0",
+  "description": "Keep an unused New Tab at the far right of each normal Firefox window.",
+  "permissions": ["tabs", "browserSettings"],
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": true
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "rightmost-new-tab-7ba65d06@personal.invalid",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    }
+  }
+}
