@@ -18,7 +18,15 @@ It preserves the relative order of webpage tabs and does not switch focus when
 creating a replacement. It does not close tabs, merge duplicate blank tabs,
 change preferences, or inject scripts into websites.
 
-## Try it now (temporary installation)
+## Install (recommended, signed release)
+
+A Mozilla-signed `.xpi` is available on the [Releases](https://github.com/ArjunRamphal/rightmost-new-tab/releases) page for permanent installation in standard Firefox:
+
+1. Download `rightmost-new-tab-1.0.0.xpi` from the latest release.
+2. Open `about:addons` in Firefox, click the gear menu, and choose **Install Add-on From File...** (or drag and drop the `.xpi` file into Firefox).
+3. Accept Firefox's installation prompt.
+
+## Try it from source (temporary installation)
 
 1. Clone or download this repository (or package `manifest.json`, `background.js`, and `README.md` into `Rightmost-New-Tab.zip` with `manifest.json` at the root).
 2. In Firefox's address bar, enter `about:debugging#/runtime/this-firefox`.
