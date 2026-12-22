@@ -1,6 +1,6 @@
 # Rightmost New Tab (Firefox desktop)
 
-Version 1.0.1. Requires Firefox 140 or newer.
+Version 1.0.2. Requires Firefox 140 or newer.
 
 Keeps an unused New Tab at the far right of each normal browser window.
 When a webpage opens after it, the unused tab moves back to the end. When you
@@ -24,7 +24,7 @@ change preferences, or inject scripts into websites.
 
 A Mozilla-signed `.xpi` is available on the [Releases](https://github.com/ArjunRamphal/rightmost-new-tab/releases) page for permanent installation in standard Firefox:
 
-1. Download the latest signed `.xpi` (`rightmost-new-tab-1.0.1.xpi` or newer) from the [Releases](https://github.com/ArjunRamphal/rightmost-new-tab/releases) page.
+1. Download the latest signed `.xpi` (`rightmost-new-tab-1.0.2.xpi` or newer) from the [Releases](https://github.com/ArjunRamphal/rightmost-new-tab/releases) page.
 2. Open `about:addons` in Firefox, click the gear menu, and choose **Install Add-on From File...** (or drag and drop the `.xpi` file into Firefox).
 3. Accept Firefox's installation prompt.
 

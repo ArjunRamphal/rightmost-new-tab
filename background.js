@@ -168,7 +168,8 @@ function getOrCreateState(windowId) {
     state = {
       reservedId: null, dirty: false, running: false, closed: false,
       sawMove: false, allowTabsAfterReserved: false,
-      suppressed: false, resumeCandidateIds: new Set(),
+      suppressed: false, suppressedAt: 0, lastTabCreatedAt: 0,
+      resumeCandidateIds: new Set(),
       recentCreations: []
     };
     windowStates.set(windowId, state);
@@ -225,15 +226,33 @@ async function requestAllWindows() {
   }
 }
 
+// Window of time (ms) in which a paired tab creation + reserved-tab removal
+// is treated as Firefox replacing the lone New Tab (e.g. Ctrl+Shift+T) rather
+// than the user manually closing the New Tab.
+const REPLACE_PAIR_MS = 250;
+
 browser.tabs.onCreated.addListener(tab => {
-  const state = windowStates.get(tab.windowId);
-  if (state && state.suppressed) {
-    state.resumeCandidateIds.add(tab.id);
+  const state = getOrCreateState(tab.windowId);
+  const now = Date.now();
+  state.lastTabCreatedAt = now;
+  if (state.suppressed) {
+    if (now - state.suppressedAt < REPLACE_PAIR_MS) {
+      // Firefox removed the reserved New Tab and immediately created a
+      // restored tab in its place; do not stay suppressed.
+      state.suppressed = false;
+      state.suppressedAt = 0;
+      state.resumeCandidateIds.clear();
+    } else {
+      state.resumeCandidateIds.add(tab.id);
+    }
   }
   requestReconcile(tab.windowId);
 });
-browser.tabs.onUpdated.addListener((_id, change, tab) => {
-  if (["url", "status", "pinned", "hidden", "groupId"].some(key => key in change)) {
+browser.tabs.onUpdated.addListener((tabId, change, tab) => {
+  const state = windowStates.get(tab.windowId);
+  const reservedNavigated = state && tabId === state.reservedId && !isAvailableNewTab(tab);
+  if (reservedNavigated ||
+      ["url", "status", "pinned", "hidden", "groupId"].some(key => key in change)) {
     requestReconcile(tab.windowId);
   }
 });
@@ -248,15 +267,32 @@ browser.tabs.onRemoved.addListener((tabId, info) => {
   if (state) {
     state.resumeCandidateIds.delete(tabId);
     if (tabId === state.reservedId) {
-      // Respect the user closing the reserved New Tab instead of recreating it.
-      state.suppressed = true;
       state.reservedId = null;
       state.allowTabsAfterReserved = false;
       state.resumeCandidateIds.clear();
+      if (Date.now() - state.lastTabCreatedAt < REPLACE_PAIR_MS) {
+        // Firefox just created a restored tab and removed the lone New Tab
+        // in its place; create a replacement New Tab on the right.
+        requestReconcile(info.windowId);
+        return;
+      }
+      // Respect the user closing the reserved New Tab instead of recreating it.
+      state.suppressed = true;
+      state.suppressedAt = Date.now();
       return;
     }
   }
   requestReconcile(info.windowId);
+});
+browser.tabs.onReplaced.addListener((_addedTabId, removedTabId) => {
+  for (const [windowId, state] of windowStates) {
+    if (state.reservedId === removedTabId) {
+      state.reservedId = null;
+      state.allowTabsAfterReserved = false;
+      requestReconcile(windowId);
+      break;
+    }
+  }
 });
 browser.tabs.onDetached.addListener((_id, info) => requestReconcile(info.oldWindowId));
 browser.tabs.onAttached.addListener((_id, info) => requestReconcile(info.newWindowId));

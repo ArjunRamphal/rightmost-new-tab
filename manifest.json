@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Rightmost New Tab",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Keep an unused New Tab at the far right of each normal Firefox window.",
   "permissions": ["tabs", "browserSettings"],
   "background": {
